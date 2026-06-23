@@ -25,6 +25,8 @@
 set -eu
 
 FM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=bin/fm-backend.sh
+. "$FM_ROOT/bin/fm-backend.sh"
 # Skip the watcher guard when re-exec'd for one pair of a batch (FM_SPAWN_NO_GUARD is
 # set by the batch loop below), so the guard runs once for the batch, not once per pair.
 [ -n "${FM_SPAWN_NO_GUARD:-}" ] || "$FM_ROOT/bin/fm-guard.sh" || true
@@ -98,38 +100,55 @@ esac
 BRIEF="$FM_ROOT/data/$ID/brief.md"
 [ -f "$BRIEF" ] || { echo "error: no brief at $BRIEF" >&2; exit 1; }
 PROJ_ABS="$(cd "$PROJ" && pwd)"
-
-# Same session when firstmate already runs inside tmux; dedicated session otherwise.
-if [ -n "${TMUX:-}" ]; then
-  SES=$(tmux display-message -p '#S')
-else
-  tmux has-session -t firstmate 2>/dev/null || tmux new-session -d -s firstmate
-  SES=firstmate
-fi
-
+BACKEND=$(fm_backend_name)
 W="fm-$ID"
-T="$SES:$W"
-if tmux list-windows -t "$SES" -F '#{window_name}' | grep -qx "$W"; then
-  echo "error: window $T already exists" >&2
-  exit 1
-fi
+T=""
+TERMINAL=""
+ORCA_WORKTREE_ID=""
 
-tmux new-window -d -t "$SES" -n "$W" -c "$PROJ_ABS"
-tmux send-keys -t "$T" 'treehouse get' Enter
-
-# Wait for the treehouse subshell: the pane's cwd moves from the project to the worktree.
-WT=""
-for _ in $(seq 1 60); do
-  p=$(tmux display-message -p -t "$T" '#{pane_current_path}' 2>/dev/null || true)
-  if [ -n "$p" ] && [ "$p" != "$PROJ_ABS" ]; then
-    WT="$p"
-    break
+if [ "$BACKEND" = tmux ]; then
+  # Same session when firstmate already runs inside tmux; dedicated session otherwise.
+  if [ -n "${TMUX:-}" ]; then
+    SES=$(tmux display-message -p '#S')
+  else
+    tmux has-session -t firstmate 2>/dev/null || tmux new-session -d -s firstmate
+    SES=firstmate
   fi
-  sleep 1
-done
-if [ -z "$WT" ]; then
-  echo "error: treehouse get did not enter a worktree within 60s; inspect window $T" >&2
-  exit 1
+
+  T="$SES:$W"
+  if tmux list-windows -t "$SES" -F '#{window_name}' | grep -qx "$W"; then
+    echo "error: window $T already exists" >&2
+    exit 1
+  fi
+
+  tmux new-window -d -t "$SES" -n "$W" -c "$PROJ_ABS"
+  tmux send-keys -t "$T" 'treehouse get' Enter
+
+  # Wait for the treehouse subshell: the pane's cwd moves from the project to the worktree.
+  WT=""
+  for _ in $(seq 1 60); do
+    p=$(tmux display-message -p -t "$T" '#{pane_current_path}' 2>/dev/null || true)
+    if [ -n "$p" ] && [ "$p" != "$PROJ_ABS" ]; then
+      WT="$p"
+      break
+    fi
+    sleep 1
+  done
+  if [ -z "$WT" ]; then
+    echo "error: treehouse get did not enter a worktree within 60s; inspect window $T" >&2
+    exit 1
+  fi
+else
+  command -v orca >/dev/null || { echo "error: FM_BACKEND=orca but orca CLI is not on PATH" >&2; exit 1; }
+  orca status --json >/dev/null
+  repo_json=$(orca repo add --path "$PROJ_ABS" --json)
+  repo_id=$(printf '%s' "$repo_json" | fm_backend_json_first 'result.repo.id,result.id')
+  wt_json=$(orca worktree create --repo "id:$repo_id" --name "$W" --setup skip --no-parent --json)
+  ORCA_WORKTREE_ID=$(printf '%s' "$wt_json" | fm_backend_json_first 'result.worktree.id,result.worktree.worktreeId,result.worktreeId,result.id')
+  WT=$(printf '%s' "$wt_json" | fm_backend_json_first 'result.worktree.path,result.path')
+  term_json=$(orca terminal create --worktree "id:$ORCA_WORKTREE_ID" --title "$W" --json)
+  TERMINAL=$(printf '%s' "$term_json" | fm_backend_json_first 'result.terminal.handle,result.handle')
+  T="$W"
 fi
 
 # Per-harness turn-end hook: a file that touches state/<id>.turn-ended when the
@@ -193,6 +212,7 @@ EOF
 
 mkdir -p "$FM_ROOT/state"
 {
+  echo "backend=$BACKEND"
   echo "window=$T"
   echo "worktree=$WT"
   echo "project=$PROJ_ABS"
@@ -200,13 +220,19 @@ mkdir -p "$FM_ROOT/state"
   echo "kind=$KIND"
   echo "mode=$MODE"
   echo "yolo=$YOLO"
+  [ -n "$ORCA_WORKTREE_ID" ] && echo "orca_worktree_id=$ORCA_WORKTREE_ID"
+  [ -n "$TERMINAL" ] && echo "terminal=$TERMINAL"
 } > "$FM_ROOT/state/$ID.meta"
 
 LAUNCH=${LAUNCH//__BRIEF__/$BRIEF}
 LAUNCH=${LAUNCH//__TURNEND__/$TURNEND}
 LAUNCH=${LAUNCH//__PIEXT__/$FM_ROOT/state/$ID.pi-ext.ts}
-tmux send-keys -t "$T" -l "$LAUNCH"
-sleep 0.3
-tmux send-keys -t "$T" Enter
+if [ "$BACKEND" = tmux ]; then
+  tmux send-keys -t "$T" -l "$LAUNCH"
+  sleep 0.3
+  tmux send-keys -t "$T" Enter
+else
+  orca terminal send --terminal "$TERMINAL" --text "$LAUNCH" --enter --json >/dev/null
+fi
 
-echo "spawned $ID harness=$HARNESS kind=$KIND mode=$MODE yolo=$YOLO window=$T worktree=$WT"
+echo "spawned $ID backend=$BACKEND harness=$HARNESS kind=$KIND mode=$MODE yolo=$YOLO window=$T worktree=$WT"

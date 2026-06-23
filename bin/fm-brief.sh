@@ -20,6 +20,9 @@
 set -eu
 
 FM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=bin/fm-backend.sh
+. "$FM_ROOT/bin/fm-backend.sh"
+BACKEND=$(fm_backend_name)
 KIND=ship
 POS=()
 for a in "$@"; do
@@ -36,6 +39,11 @@ BRIEF="$FM_ROOT/data/$ID/brief.md"
 mkdir -p "$FM_ROOT/data/$ID"
 
 if [ "$KIND" = scout ]; then
+if [ "$BACKEND" = orca ]; then
+  SETUP_WORKTREE="You are in an Orca-managed disposable git worktree of $REPO, based on the repository default branch."
+else
+  SETUP_WORKTREE="You are in a disposable git worktree of $REPO, at a detached HEAD on a clean default branch."
+fi
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.
 
@@ -43,7 +51,7 @@ You are a crewmate: an autonomous worker agent managed by firstmate. Work on you
 {TASK}
 
 # Setup
-You are in a disposable git worktree of $REPO, at a detached HEAD on a clean default branch.
+$SETUP_WORKTREE
 This is a SCOUT task: the deliverable is a written report, not a PR.
 The worktree is your laboratory - install, run, edit, and make scratch commits freely; all of it is discarded at teardown.
 The report is the only thing that survives, so anything worth keeping must be in it.
@@ -120,6 +128,14 @@ EOF
     ;;
 esac
 
+if [ "$BACKEND" = orca ]; then
+  SETUP_WORKTREE="You are in an Orca-managed disposable git worktree of $REPO, based on the repository default branch."
+  SETUP_BRANCH="1. First action: inspect your branch with \`git status --short --branch\`. If you are already on a non-default task branch, keep it; otherwise create your branch: \`git checkout -b fm/$ID\`"
+else
+  SETUP_WORKTREE="You are in a disposable git worktree of $REPO, at a detached HEAD on a clean default branch."
+  SETUP_BRANCH="1. First action: create your branch: \`git checkout -b fm/$ID\`"
+fi
+
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.
 
@@ -127,8 +143,8 @@ You are a crewmate: an autonomous worker agent managed by firstmate. Work on you
 {TASK}
 
 # Setup
-You are in a disposable git worktree of $REPO, at a detached HEAD on a clean default branch.
-1. First action: create your branch: \`git checkout -b fm/$ID\`$SETUP2
+$SETUP_WORKTREE
+$SETUP_BRANCH$SETUP2
 
 # Rules
 $RULE1

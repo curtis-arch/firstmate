@@ -17,6 +17,8 @@ mkdir -p "$STATE"
 
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-backend.sh
+. "$SCRIPT_DIR/fm-backend.sh"
 
 WATCH_LOCK="$STATE/.watch.lock"
 WATCHER_STALE_GRACE=${FM_WATCHER_STALE_GRACE:-${FM_GUARD_GRACE:-300}}
@@ -70,6 +72,34 @@ BUSY_REGEX=${FM_BUSY_REGEX:-'esc (to )?interrupt|Working\.\.\.'}
 
 hash_pane() {
   if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum | cut -d' ' -f1; fi
+}
+
+list_runtime_handles() {
+  local meta id backend terminal
+  tmux list-windows -a -F '#{session_name}:#{window_name}' 2>/dev/null | grep ':fm-' || true
+  for meta in "$STATE"/*.meta; do
+    [ -e "$meta" ] || continue
+    id=$(basename "$meta" .meta)
+    backend=$(grep '^backend=' "$meta" | cut -d= -f2- || true)
+    [ "$backend" = orca ] || continue
+    terminal=$(grep '^terminal=' "$meta" | cut -d= -f2- || true)
+    [ -n "$terminal" ] || continue
+    printf 'orca:%s:%s\n' "$id" "$terminal"
+  done
+}
+
+runtime_tail() {
+  local handle=$1 terminal
+  case "$handle" in
+    orca:*)
+      terminal=${handle##*:}
+      orca terminal read --terminal "$terminal" --limit 40 --json 2>/dev/null |
+        node -e 'const fs=require("fs"); const o=JSON.parse(fs.readFileSync(0,"utf8")); const t=o.result?.terminal?.tail || []; process.stdout.write(t.join("\n"));'
+      ;;
+    *)
+      tmux capture-pane -p -t "$handle" -S -40 2>/dev/null
+      ;;
+  esac
 }
 
 # Exit reporting a wake. Consecutive heartbeats with no other wake in between
@@ -189,7 +219,7 @@ EOF
   # signature means the crewmate finished, is waiting, or is wedged. Each distinct
   # stale state is reported once (.stale-* remembers the hash already reported).
   while IFS= read -r w; do
-    tail40=$(tmux capture-pane -p -t "$w" -S -40 2>/dev/null) || continue
+    tail40=$(runtime_tail "$w") || continue
     h=$(printf '%s' "$tail40" | hash_pane)
     key=$(printf '%s' "$w" | tr ':/.' '___')
     hf="$STATE/.hash-$key"
@@ -213,7 +243,7 @@ EOF
       printf '%s' "$h" > "$hf"
       echo 0 > "$cf"
     fi
-  done < <(tmux list-windows -a -F '#{session_name}:#{window_name}' 2>/dev/null | grep ':fm-' || true)
+  done < <(list_runtime_handles)
 
   # Heartbeat: firstmate reviews the whole fleet at a regular cadence no matter
   # what. Time-based via .last-heartbeat mtime; interval doubles per consecutive
