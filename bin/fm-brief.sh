@@ -55,6 +55,12 @@ shell_quote() {
 }
 
 STATUS_FILE=$(shell_quote "$STATE/$ID.status")
+BACKEND=${FM_BACKEND:-tmux}
+if [ -f "$FM_HOME/config/backend.env" ]; then
+  # shellcheck source=/dev/null
+  . "$FM_HOME/config/backend.env"
+  BACKEND=${FM_BACKEND:-tmux}
+fi
 
 if [ "$KIND" = secondmate ]; then
 SECONDMATE_PROJECTS=""
@@ -114,6 +120,11 @@ fi
 REPO=${POS[1]}
 
 if [ "$KIND" = scout ]; then
+if [ "$BACKEND" = orca ]; then
+  SETUP_WORKTREE="You are in an Orca-managed disposable git worktree of $REPO, based on the repository default branch."
+else
+  SETUP_WORKTREE="You are in a disposable git worktree of $REPO, at a detached HEAD on a clean default branch."
+fi
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.
 
@@ -121,7 +132,7 @@ You are a crewmate: an autonomous worker agent managed by firstmate. Work on you
 {TASK}
 
 # Setup
-You are in a disposable git worktree of $REPO, at a detached HEAD on a clean default branch.
+$SETUP_WORKTREE
 This is a SCOUT task: the deliverable is a written report, not a PR.
 The worktree is your laboratory - install, run, edit, and make scratch commits freely; all of it is discarded at teardown.
 The report is the only thing that survives, so anything worth keeping must be in it.
@@ -198,6 +209,14 @@ EOF
     ;;
 esac
 
+if [ "$BACKEND" = orca ]; then
+  SETUP_WORKTREE="You are in an Orca-managed disposable git worktree of $REPO, based on the repository default branch."
+  SETUP_BRANCH="inspect your branch with \`git status --short --branch\`. If you are already on a non-default task branch, keep it; otherwise create your branch: \`git checkout -b fm/$ID\`"
+else
+  SETUP_WORKTREE="You are in a disposable git worktree of $REPO, at a detached HEAD on a clean default branch."
+  SETUP_BRANCH="create your branch: \`git checkout -b fm/$ID\`"
+fi
+
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.
 
@@ -205,8 +224,8 @@ You are a crewmate: an autonomous worker agent managed by firstmate. Work on you
 {TASK}
 
 # Setup
-You are in a disposable git worktree of $REPO, at a detached HEAD on a clean default branch.
-1. First action: create your branch: \`git checkout -b fm/$ID\`$SETUP2
+$SETUP_WORKTREE
+1. First action: $SETUP_BRANCH$SETUP2
 
 # Rules
 $RULE1

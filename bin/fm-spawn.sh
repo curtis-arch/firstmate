@@ -38,6 +38,8 @@ SUB_HOME_MARKER=".fm-secondmate-home"
 # Skip the watcher guard when re-exec'd for one pair of a batch (FM_SPAWN_NO_GUARD is
 # set by the batch loop below), so the guard runs once for the batch, not once per pair.
 [ -n "${FM_SPAWN_NO_GUARD:-}" ] || "$FM_ROOT/bin/fm-guard.sh" || true
+# shellcheck source=bin/fm-backend.sh
+. "$SCRIPT_DIR/fm-backend.sh"
 KIND=ship
 POS=()
 for a in "$@"; do
@@ -303,39 +305,65 @@ else
 fi
 [ -f "$BRIEF" ] || { echo "error: no brief at $BRIEF" >&2; exit 1; }
 
-# Same session when firstmate already runs inside tmux; dedicated session otherwise.
-if [ -n "${TMUX:-}" ]; then
-  SES=$(tmux display-message -p '#S')
-else
-  tmux has-session -t firstmate 2>/dev/null || tmux new-session -d -s firstmate
-  SES=firstmate
-fi
-
 W="fm-$ID"
-T="$SES:$W"
-if tmux list-windows -t "$SES" -F '#{window_name}' | grep -qx "$W"; then
-  echo "error: window $T already exists" >&2
-  exit 1
+BACKEND=$(fm_backend_name)
+# Keep persistent secondmates on the upstream tmux/treehouse path until nested
+# Orca firstmate homes are validated end-to-end.
+if [ "$KIND" = secondmate ]; then
+  BACKEND=tmux
 fi
+TERMINAL=
+ORCA_WORKTREE_ID=
 
-tmux new-window -d -t "$SES" -n "$W" -c "$PROJ_ABS"
-if [ "$KIND" != secondmate ]; then
-  tmux send-keys -t "$T" 'treehouse get' Enter
-
-  # Wait for the treehouse subshell: the pane's cwd moves from the project to the worktree.
-  for _ in $(seq 1 60); do
-    p=$(tmux display-message -p -t "$T" '#{pane_current_path}' 2>/dev/null || true)
-    if [ -n "$p" ] && [ "$p" != "$PROJ_ABS" ]; then
-      WT="$p"
-      break
+case "$BACKEND" in
+  tmux)
+    # Same session when firstmate already runs inside tmux; dedicated session otherwise.
+    if [ -n "${TMUX:-}" ]; then
+      SES=$(tmux display-message -p '#S')
+    else
+      tmux has-session -t firstmate 2>/dev/null || tmux new-session -d -s firstmate
+      SES=firstmate
     fi
-    sleep 1
-  done
-  if [ -z "$WT" ]; then
-    echo "error: treehouse get did not enter a worktree within 60s; inspect window $T" >&2
-    exit 1
-  fi
-fi
+
+    T="$SES:$W"
+    if tmux list-windows -t "$SES" -F '#{window_name}' | grep -qx "$W"; then
+      echo "error: window $T already exists" >&2
+      exit 1
+    fi
+
+    tmux new-window -d -t "$SES" -n "$W" -c "$PROJ_ABS"
+    if [ "$KIND" != secondmate ]; then
+      tmux send-keys -t "$T" 'treehouse get' Enter
+
+      # Wait for the treehouse subshell: the pane's cwd moves from the project to the worktree.
+      for _ in $(seq 1 60); do
+        p=$(tmux display-message -p -t "$T" '#{pane_current_path}' 2>/dev/null || true)
+        if [ -n "$p" ] && [ "$p" != "$PROJ_ABS" ]; then
+          WT="$p"
+          break
+        fi
+        sleep 1
+      done
+      if [ -z "$WT" ]; then
+        echo "error: treehouse get did not enter a worktree within 60s; inspect window $T" >&2
+        exit 1
+      fi
+    fi
+    ;;
+  orca)
+    command -v orca >/dev/null 2>&1 || { echo "error: FM_BACKEND=orca but orca CLI is not on PATH" >&2; exit 1; }
+    command -v node >/dev/null 2>&1 || { echo "error: FM_BACKEND=orca requires node for JSON parsing" >&2; exit 1; }
+    orca status --json >/dev/null 2>&1 || { echo "error: Orca runtime is not reachable; open Orca or run 'orca open' first" >&2; exit 1; }
+    repo_json=$(orca repo add --path "$PROJ_ABS" --json)
+    repo_id=$(printf '%s' "$repo_json" | fm_backend_json_first 'result.repo.id,result.id,repo.id,id')
+    wt_json=$(orca worktree create --repo "id:$repo_id" --name "$W" --setup skip --no-parent --json)
+    ORCA_WORKTREE_ID=$(printf '%s' "$wt_json" | fm_backend_json_first 'result.worktree.id,result.worktree.worktreeId,result.worktreeId,result.id,worktree.id,id')
+    WT=$(printf '%s' "$wt_json" | fm_backend_json_first 'result.worktree.path,result.path,worktree.path,path')
+    term_json=$(orca terminal create --worktree "id:$ORCA_WORKTREE_ID" --title "$W" --json)
+    TERMINAL=$(printf '%s' "$term_json" | fm_backend_json_first 'result.terminal.handle,result.handle,terminal.handle,handle')
+    T="$W"
+    ;;
+esac
 
 # Per-harness turn-end hook: a file that touches state/<id>.turn-ended when the
 # agent finishes a turn. Worktree-resident hooks are kept out of git's view so
@@ -407,6 +435,7 @@ fi
 
 mkdir -p "$STATE"
 {
+  echo "backend=$BACKEND"
   echo "window=$T"
   echo "worktree=$WT"
   echo "project=$PROJ_ABS"
@@ -414,6 +443,10 @@ mkdir -p "$STATE"
   echo "kind=$KIND"
   echo "mode=$MODE"
   echo "yolo=$YOLO"
+  if [ "$BACKEND" = orca ]; then
+    echo "orca_worktree_id=$ORCA_WORKTREE_ID"
+    echo "terminal=$TERMINAL"
+  fi
   if [ "$KIND" = secondmate ]; then
     echo "home=$PROJ_ABS"
     echo "projects=$SECONDMATE_PROJECTS"
@@ -430,8 +463,9 @@ if [ "$KIND" = secondmate ]; then
   sq_home=$(shell_quote "$PROJ_ABS")
   LAUNCH="FM_ROOT_OVERRIDE= FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_PROJECTS_OVERRIDE= FM_CONFIG_OVERRIDE= FM_HOME=$sq_home $LAUNCH"
 fi
-tmux send-keys -t "$T" -l "$LAUNCH"
-sleep 0.3
-tmux send-keys -t "$T" Enter
+if [ "$BACKEND" = orca ] && case "$HARNESS" in codex*) true ;; *) false ;; esac; then
+  fm_backend_trust_codex_project "$WT" || true
+fi
+fm_backend_send_text "$T" "$LAUNCH"
 
 echo "spawned $ID harness=$HARNESS kind=$KIND mode=$MODE yolo=$YOLO window=$T worktree=$WT"

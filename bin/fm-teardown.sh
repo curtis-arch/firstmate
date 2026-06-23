@@ -33,6 +33,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 SECONDMATE_REG="$DATA/secondmates.md"
 SUB_HOME_MARKER=".fm-secondmate-home"
 "$FM_ROOT/bin/fm-guard.sh" || true
+# shellcheck source=bin/fm-backend.sh
+. "$SCRIPT_DIR/fm-backend.sh"
 ID=$1
 FORCE=${2:-}
 
@@ -42,6 +44,9 @@ WT=$(grep '^worktree=' "$META" | cut -d= -f2-)
 T=$(grep '^window=' "$META" | cut -d= -f2-)
 PROJ=$(grep '^project=' "$META" | cut -d= -f2-)
 HOME_PATH=$(grep '^home=' "$META" | cut -d= -f2- || true)
+BACKEND=$(grep '^backend=' "$META" | cut -d= -f2- || true)
+[ -n "$BACKEND" ] || BACKEND=tmux
+ORCA_WORKTREE_ID=$(grep '^orca_worktree_id=' "$META" | cut -d= -f2- || true)
 
 KIND=$(grep '^kind=' "$META" | cut -d= -f2- || true)
 [ -n "$KIND" ] || KIND=ship
@@ -434,13 +439,29 @@ if [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   fi
   # Remove our hook file so a reused pool worktree cannot fire signals for a dead task.
   rm -f "$WT/.claude/settings.local.json" "$WT/.opencode/plugins/fm-turn-end.js"
-  # Kills remaining processes in the worktree (including the agent), resets, returns
-  # to pool. treehouse resolves the pool from the working directory, so run it from
-  # the project.
-  ( cd "$PROJ" && treehouse return --force "$WT" )
+  case "$BACKEND" in
+    orca)
+      if [ -n "$ORCA_WORKTREE_ID" ]; then
+        orca terminal stop --worktree "id:$ORCA_WORKTREE_ID" --json >/dev/null 2>&1 || true
+        orca worktree rm --worktree "id:$ORCA_WORKTREE_ID" --force --json >/dev/null
+      else
+        orca terminal stop --worktree "path:$WT" --json >/dev/null 2>&1 || true
+        orca worktree rm --worktree "path:$WT" --force --json >/dev/null
+      fi
+      ;;
+    *)
+      # Kills remaining processes in the worktree (including the agent), resets, returns
+      # to pool. treehouse resolves the pool from the working directory, so run it from
+      # the project.
+      ( cd "$PROJ" && treehouse return --force "$WT" )
+      ;;
+  esac
 fi
 
-tmux kill-window -t "$T" 2>/dev/null || true
+case "$BACKEND" in
+  orca) : ;;
+  *) tmux kill-window -t "$T" 2>/dev/null || true ;;
+esac
 if [ "$KIND" = secondmate ]; then
   [ -n "$HOME_PATH" ] || HOME_PATH=$WT
   remove_firstmate_home "$HOME_PATH" "secondmate home" "$ID"
