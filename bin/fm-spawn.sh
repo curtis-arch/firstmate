@@ -647,6 +647,16 @@ if [ "$KIND" != secondmate ]; then
     echo "error: treehouse get did not yield an isolated worktree (resolved '$WT'; worktree root '${wt_top:-none}'; primary '$PROJ_ABS'); refusing to launch to avoid tangling the primary checkout. Inspect window $T" >&2
     exit 1
   fi
+  # cwd can flip before the new shell has drawn a prompt. Wait briefly for a
+  # readable idle/busy line before typing the agent launch, otherwise the launch
+  # text can be swallowed during the treehouse handoff while spawn still reports
+  # success.
+  for _ in $(seq 1 20); do
+    state=$(fm_tmux_composer_state "$T")
+    [ "$state" = empty ] && break
+    fm_pane_is_busy "$T" && break
+    sleep 0.2
+  done
 fi
 
 # Per-task temp root: /tmp/fm-<id>/ with Go's build temp nested at gotmp/. Go won't
@@ -822,8 +832,16 @@ fi
 # the env is set when the agent starts; the brief sleep lets the export land.
 spawn_send_text_line "$T" "export GOTMPDIR=$TASK_TMP/gotmp"
 sleep 0.3
-spawn_send_literal "$T" "$LAUNCH"
-sleep 0.3
-spawn_send_key "$T" Enter
+verdict=$(fm_tmux_submit_core "$T" "$LAUNCH" 3 0.4 0.3)
+case "$verdict" in
+  pending)
+    echo "error: launch command was not submitted to $T (Enter swallowed; launch text left in composer)" >&2
+    exit 1
+    ;;
+  send-failed)
+    echo "error: launch command was not sent to $T (tmux send-keys failed)" >&2
+    exit 1
+    ;;
+esac
 
 echo "spawned $ID harness=$HARNESS kind=$KIND mode=$MODE yolo=$YOLO window=$T worktree=$WT"
