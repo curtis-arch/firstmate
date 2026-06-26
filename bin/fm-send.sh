@@ -110,6 +110,10 @@ else
       echo "error: text not sent to $T (tmux send-keys failed)" >&2
       exit 1
       ;;
+    busy)
+      echo "error: text not sent to $T (target pane busy)" >&2
+      exit 1
+      ;;
   esac
   # Submit landed (verdict was not pending/send-failed). The cleared composer only
   # proves the text was submitted; the harness still needs a beat to spin up the
