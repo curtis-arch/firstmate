@@ -608,29 +608,28 @@ spawn_send_key() {  # <target> <key>
   esac
 }
 if [ "$KIND" != secondmate ]; then
-  spawn_send_text_line "$T" 'treehouse get'
-
-  # Wait for the treehouse subshell: the pane's cwd moves from the project to the worktree.
-  for _ in $(seq 1 60); do
-    p=$(spawn_current_path "$T" || true)
-    if [ -n "$p" ] && [ "$p" != "$PROJ_ABS" ]; then
-      WT="$p"
-      break
-    fi
-    sleep 1
-  done
-  if [ -z "$WT" ]; then
-    echo "error: treehouse get did not enter a worktree within 60s; inspect window $T" >&2
+  # Acquire a durable leased worktree from treehouse. The --lease mode reserves
+  # the worktree in persistent state and prints its absolute path; it is never
+  # handed out to another get and never pruned, even with no process inside,
+  # until teardown calls 'treehouse return'. This avoids the subshell-mode race
+  # where a long-running crewmate's worktree can be reclaimed mid-flight.
+  if ! WT=$(cd "$PROJ_ABS" && treehouse get --lease 2>/dev/null); then
+    echo "error: treehouse get --lease failed for $PROJ_ABS; inspect window $T" >&2
     exit 1
   fi
+  if [ -z "$WT" ] || [ ! -d "$WT" ]; then
+    echo "error: treehouse get --lease returned invalid worktree '$WT' for $PROJ_ABS" >&2
+    exit 1
+  fi
+  spawn_send_text_line "$T" "cd $(shell_quote "$WT")"
 
   # Isolation guard: refuse to launch unless WT is a genuine, ISOLATED worktree -
   # a real git worktree root, distinct from the project's primary checkout
   # (PROJ_ABS). Firstmate is a treehouse-pooled repo of itself, so a treehouse-get
   # misfire can leave the pane in (or in a subdir of, or a symlink to) the primary
   # checkout; branching/committing there would tangle the primary onto a feature
-  # branch (see fm-tangle-lib.sh). The wait loop above only proves the pane left
-  # PROJ_ABS's exact path; this proves it landed in a true, separate worktree.
+  # branch (see fm-tangle-lib.sh). The lease acquisition above only gives us a path;
+  # this proves it is a true, separate worktree.
   wt_real=
   if ! wt_real=$(cd "$WT" 2>/dev/null && pwd -P); then
     wt_real=
