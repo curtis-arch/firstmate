@@ -155,6 +155,34 @@ fm_pane_input_pending() {  # <target>
   [ "$(fm_tmux_composer_state "$1")" = pending ]
 }
 
+# fm_tmux_clear_composer: best-effort wipe of any unsubmitted text on the
+# cursor/composer line of <target>. Used ONLY by the away-mode daemon's
+# force-deliver path (afk, past max-defer, pane not busy). A swallowed-Enter
+# injection leaves the daemon's OWN digest text sitting in the composer; left in
+# place it reads as "pending input" (fm_pane_input_pending) and blocks every
+# future injection — the afk wedge that stranded an escalation for ~8h. Clearing
+# it before a fresh type both breaks that wedge and prevents two sentinel-prefixed
+# digests from concatenating into one corrupted turn. Sends standard line-editing
+# keys — Ctrl-A (move to line start), Ctrl-K (kill to end), Ctrl-U (kill to start)
+# — which the claude/codex/opencode/pi/grok composers all honor, retrying a few
+# times and re-reading the composer between rounds. Returns 0 when the composer
+# reads empty afterward, OR when it cannot be read (unknown): the force path's
+# whole purpose is to stop deferring, so an unreadable pane fails open toward
+# delivery rather than re-wedging. Returns 1 only when real text stubbornly
+# remains, so the caller can still decline to type over confirmed content.
+fm_tmux_clear_composer() {  # <target>
+  local target=$1 i state
+  for i in 1 2 3; do
+    tmux send-keys -t "$target" C-a 2>/dev/null || true
+    tmux send-keys -t "$target" C-k 2>/dev/null || true
+    tmux send-keys -t "$target" C-u 2>/dev/null || true
+    state=$(fm_tmux_composer_state "$target")
+    case "$state" in empty|unknown) return 0 ;; esac
+  done
+  case "$(fm_tmux_composer_state "$target")" in empty|unknown) return 0 ;; esac
+  return 1
+}
+
 # fm_pane_is_busy: 0 if the pane's last few non-blank lines show a busy footer
 # (an agent mid-turn). Scans a 40-line tail like fm-watch.sh.
 fm_pane_is_busy() {  # <target>
