@@ -41,9 +41,14 @@
 #     crewmate is therefore detected within STALE_ESCALATE_SECS + a tick, never
 #     lost. Crewmates are autonomous, so a delayed stale response does not stall
 #     a healthy crewmate's own progress.
-#     Buffered escalation delivery also has a max-defer alarm: if a digest stays
-#     undelivered past FM_MAX_DEFER_SECS, the daemon retries a normal flush and
-#     writes state/.subsuper-inject-wedged if submit still cannot be confirmed.
+#     Buffered escalation delivery also has a max-defer ESCAPE: if a digest stays
+#     undelivered past FM_MAX_DEFER_SECS, the daemon FORCE-delivers — on a pane
+#     that is not genuinely busy it clears any stale self-injected composer text
+#     (a prior injection whose Enter was swallowed, which would otherwise read as
+#     "pending input" and defer every future inject forever) and submits. Only if
+#     the pane is still genuinely busy/wedged does it write
+#     state/.subsuper-inject-wedged. So a wedged escalation reaches firstmate
+#     instead of silently deferring for the whole away period.
 #   - Cheap heartbeat catch-all: every HEARTBEAT_SCAN_SECS the daemon greps all
 #     state/*.status for a captain-relevant line the per-wake classifier might
 #     have missed (e.g. a status verb outside CAPTAIN_RE) and escalates it.
@@ -409,6 +414,9 @@ mark_escalated_seen() {  # <kind> <arg> <state>
 # afk-invx-i5 and composer-robust).
 pane_is_busy() { fm_pane_is_busy "$@"; }        # <window>
 pane_input_pending() { fm_pane_input_pending "$@"; }  # <target>
+# clear_composer wipes stale unsubmitted text (the daemon's own undelivered
+# injection) on the force-deliver path; see fm_tmux_clear_composer.
+clear_composer() { fm_tmux_clear_composer "$@"; }  # <target>
 
 task_window_backend() {  # <window> <state>
   local win=$1 state=$2 task meta
@@ -442,8 +450,12 @@ escalate_add() {  # <state> <distilled-item>
 # Flush the escalation buffer as ONE batched, single-line digest to the
 # supervisor pane. Returns 0 on successful inject (or empty buffer), non-zero on
 # inject failure (buffer preserved for retry / catch-up).
-escalate_flush() {  # <state>
-  local state=$1 buf item n msg
+# A non-empty second arg requests the FORCE path (see inject_msg): used only by
+# the max-defer escape, it clears stale self-injected composer text on a
+# not-busy pane so a wedged escalation is actually delivered instead of deferred
+# forever. The normal batch/immediate flush never forces.
+escalate_flush() {  # <state> [force]
+  local state=$1 force="${2:-}" buf item n msg
   buf="$state/.subsuper-escalations"
   [ -s "$buf" ] || return 0
   n=$(wc -l < "$buf" 2>/dev/null || echo 0)
@@ -452,15 +464,16 @@ escalate_flush() {  # <state>
   # Single-line wrapper: no embedded newlines (inject_msg also collapses as a
   # safety net, but keeping the source single-line makes the intent explicit).
   msg=$(printf 'Supervisor escalate (%s event(s)): %s (pre-read; re-arm not needed — watcher daemon-managed)' "$n" "$msg")
-  if inject_msg "$msg" "$state"; then : > "$buf"; rm -f "${buf}.since" "$state/.subsuper-inject-wedged"; return 0; fi
+  if inject_msg "$msg" "$state" "$force"; then : > "$buf"; rm -f "${buf}.since" "$state/.subsuper-inject-wedged"; return 0; fi
   return 1
 }
 
 # Raise a loud, rate-limited alarm when escalations cannot be delivered after
-# max-defer (the supervisor pane is genuinely busy/wedged, or the submit's Enter
-# is swallowed). The daemon must NEVER silently wedge: this logs
-# an ERROR, drops a durable marker firstmate/recovery can surface, and flashes
-# the supervisor client's status line. Nothing is lost — the buffer and the
+# max-defer even by the FORCE path — i.e. the supervisor pane is genuinely busy
+# (an agent mid-turn), since a not-busy pane's stale text is cleared and the
+# digest is delivered. The daemon must NEVER silently wedge: this logs an ERROR,
+# drops a durable marker firstmate/recovery can surface, and flashes the
+# supervisor client's status line. Nothing is lost — the buffer and the
 # wake-queue both survive — but the stall stops being invisible.
 inject_wedge_alarm() {  # <state> <age-seconds>
   local state=$1 age=$2 marker target
@@ -516,18 +529,24 @@ housekeeping() {  # <state>
   fi
 
   # (1b) max-defer escape. If anything is still buffered past MAX_DEFER_SECS,
-  # retry the normal delivery path. If that still cannot confirm, raise a loud
-  # wedge alarm while preserving the buffer.
+  # FORCE-deliver: clear any stale self-injected composer text on a not-busy pane
+  # and submit. A normal (non-force) retry here would re-hit the composer guard —
+  # the daemon's own swallowed-Enter text reads as "pending input" — and defer
+  # forever, which is exactly the wedge that stranded an escalation overnight. The
+  # force path applies ONLY in afk (this block is afk-gated), so a human's
+  # half-typed line is never clobbered when afk is off. A genuinely busy mid-turn
+  # pane still defers inside inject_msg even under force; if delivery still cannot
+  # be confirmed, raise the loud wedge alarm while preserving the buffer.
   max_defer=${FM_MAX_DEFER_SECS:-$MAX_DEFER_SECS_DEFAULT}
   if afk_active "$state" && [ "$max_defer" -gt 0 ] && [ -s "$state/.subsuper-escalations" ]; then
     oldest=$(_oldest_line_age "$state/.subsuper-escalations")
     # Throttle the alarm to once per max-defer window (the wedge marker doubles
-    # as the throttle). A successful flush clears the buffer; a failed one alarms
-    # and waits.
+    # as the throttle). A successful force-flush clears the buffer; a failed one
+    # alarms and waits.
     if [ "$oldest" -ge "$max_defer" ] \
        && [ "$(_file_age "$state/.subsuper-inject-wedged")" -ge "$max_defer" ]; then
-      if escalate_flush "$state"; then
-        log "inject recovered: max-defer flush succeeded after ${oldest}s undelivered"
+      if escalate_flush "$state" force; then
+        log "inject recovered: max-defer force-flush succeeded after ${oldest}s undelivered"
         rm -f "$state/.subsuper-inject-wedged"
       else
         inject_wedge_alarm "$state" "$oldest"
@@ -598,6 +617,15 @@ window_for_task() {  # <task-key> [state]
 # be confirmed after bounded retries. On non-zero the caller preserves
 # the buffer so the escalation survives for the next cycle or the catch-up flush.
 #
+# A non-empty third arg requests the FORCE path. It is set ONLY by the max-defer
+# escape (housekeeping block 1b), and ONLY in afk on a pane that is NOT busy. On
+# that path, real unsubmitted composer text is treated as the daemon's OWN
+# undelivered injection (safe to clear: in afk no human is typing, and a wedged
+# escalation MUST eventually reach firstmate) — it is cleared before typing
+# instead of deferring forever. A genuinely busy mid-turn pane still defers even
+# under force, and the human-safety guard is fully preserved when afk is OFF
+# (block 1b never runs, so force is never set).
+#
 # Submit model:
 #   - TYPE ONCE, then submit with Enter. Never retype the digest: a swallowed
 #     Enter leaves our text in the composer, and retyping would concatenate two
@@ -608,11 +636,12 @@ window_for_task() {  # <task-key> [state]
 #     is treated as undelivered by this strict daemon path.
 #   - COMPOSER GUARD before typing: if the cursor line already has real content
 #     after dim/faint ghost text and borders are ignored (a human's half-typed
-#     line, or a previous injection's unsent text), defer entirely - injecting
-#     would merge with the human's text.
-inject_msg() {  # <message> [state]
-  local msg=$1 state target retries sleep_s verdict
+#     line, or a previous injection's unsent text), defer entirely (non-force) or
+#     clear it and proceed (force) - never blindly merge with existing text.
+inject_msg() {  # <message> [state] [force]
+  local msg=$1 state force target retries sleep_s verdict
   state="${2:-$(_state_root)}"
+  force="${3:-}"
   # (1) Presence-gate: inject ONLY when afk is active. When afk is off, the
   # daemon self-handles and stays quiet; firstmate drives the normal always-on
   # watcher triage. Escalations buffer and survive for the next catch-up flush.
@@ -626,7 +655,9 @@ inject_msg() {  # <message> [state]
   target="${FM_SUPERVISOR_TARGET:-$FM_SUPERVISOR_TARGET_DEFAULT}"
   tmux display-message -p -t "$target" '#{pane_id}' >/dev/null 2>&1 || return 1
   # (3) Busy-guard: never inject into an in-use pane. Two checks:
-  #   a) pane_is_busy: the harness shows a busy footer (agent mid-turn).
+  #   a) pane_is_busy: the harness shows a busy footer (agent mid-turn). This
+  #      ALWAYS defers, even on the force path — an active agent turn (firstmate
+  #      itself mid-response) must not be clobbered.
   #   b) pane_input_pending: the cursor line has real unsubmitted text after
   #      dim/faint ghost text and borders are ignored (a human's half-typed line,
   #      or a previous injection whose Enter was swallowed).
@@ -635,8 +666,18 @@ inject_msg() {  # <message> [state]
     return 1
   fi
   if pane_input_pending "$target"; then
-    log "inject deferred: supervisor pane has pending input (non-empty composer)"
-    return 1
+    if [ -n "$force" ]; then
+      # FORCE PATH (afk, past max-defer, pane NOT busy): the pending text is the
+      # daemon's OWN undelivered injection self-poisoning the composer. Clear it
+      # so the fresh digest is delivered cleanly instead of deferring forever —
+      # this is what makes the max-defer escape actually escape. A failed clear
+      # falls open toward delivery (see fm_tmux_clear_composer).
+      log "inject force: clearing stale self-injected composer text past max-defer (afk, pane not busy)"
+      clear_composer "$target" || log "inject force: composer clear unconfirmed; proceeding to deliver"
+    else
+      log "inject deferred: supervisor pane has pending input (non-empty composer)"
+      return 1
+    fi
   fi
   # (4) Type the digest ONCE, then submit with Enter (retry Enter only, never
   # retype) via the shared submit primitive. Success = the composer is confirmed

@@ -97,12 +97,18 @@ message landing, and against the daemon's own previous injection sitting unsent.
 
 **Max-defer escape (the daemon must never silently wedge).**
 If anything stays buffered past `FM_MAX_DEFER_SECS` (default 300), the daemon
-attempts one normal flush, which still requires an idle pane and empty composer.
-If that submit cannot be confirmed, it raises a loud, rate-limited wedge alarm:
-an ERROR in the daemon log, a durable
-`state/.subsuper-inject-wedged` marker (surface it on the "while you were out"
-catch-up if present), and a flash on the supervisor client's status line.
-So a guard false-positive becomes a visible stall, never an unbounded silent no-op.
+**force-delivers**. On a pane that is not genuinely busy (no agent mid-turn), it
+treats real composer text as its own undelivered injection — a prior digest
+whose Enter was swallowed — **clears** it and submits the digest. This is the
+escape: without it, the daemon's own swallowed text reads as "pending input" and
+the composer guard would defer every future injection forever, stranding the
+escalation for the whole away period (the incident this fixes). A genuinely busy
+pane still defers (an active turn is never clobbered); if delivery still cannot
+be confirmed there, it raises a loud, rate-limited wedge alarm: an ERROR in the
+daemon log, a durable `state/.subsuper-inject-wedged` marker (surface it on the
+"while you were out" catch-up if present), and a flash on the supervisor
+client's status line. The force path is afk-only, so when afk is OFF a human's
+half-typed line is never cleared — the return-race guard is fully preserved.
 
 ## Submit model
 
@@ -173,12 +179,15 @@ the marker lets firstmate distinguish it from a real captain message.
   still overrides empty-composer matching after dim-ghost and border stripping,
   and `FM_BUSY_REGEX` overrides busy footers.
 - **Max-defer escape** - the daemon must never silently wedge. If anything stays
-  buffered past `FM_MAX_DEFER_SECS` (default 300s), the daemon attempts one
-  normal flush, which still requires an idle pane and empty composer. If that
-  cannot confirm a submit, it raises a loud, rate-limited wedge alarm: ERROR log,
-  durable `state/.subsuper-inject-wedged` marker, and a status-line flash. A
-  composer false-positive surfaces as a visible stall, never an unbounded silent
-  no-op.
+  buffered past `FM_MAX_DEFER_SECS` (default 300s), the daemon force-delivers: on
+  a not-busy pane it clears any stale self-injected composer text (a prior
+  injection whose Enter was swallowed, which would otherwise read as pending
+  input and defer every future inject forever) and submits the digest. Only a
+  genuinely busy pane (agent mid-turn) still defers, raising a loud, rate-limited
+  wedge alarm: ERROR log, durable `state/.subsuper-inject-wedged` marker, and a
+  status-line flash. So a buffered escalation reaches firstmate instead of
+  silently stranding for the whole away period. The force path is afk-only; when
+  afk is OFF the composer guard still protects a human's half-typed line.
 - **Verified type-once submit model** - the digest is typed once via
   `send-keys -l`, then submitted with Enter and verified. Enter is retried,
   Enter only and never a retype, until the composer is confirmed empty. That
