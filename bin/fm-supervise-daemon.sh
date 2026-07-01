@@ -484,8 +484,10 @@ _oldest_line_age() {  # <buf> -> seconds since the oldest buffered item first ar
 #  1) batch flush: if the escalation buffer's oldest content is older than
 #     ESCALATE_BATCH_SECS (or batching is disabled), inject one digest.
 #  1b) max-defer escape: if the buffer is STILL undelivered past MAX_DEFER_SECS,
-#     attempt one normal delivery; if it cannot confirm, raise the wedge alarm.
-#     Never silently defer forever.
+#     FORCE-deliver on a not-busy pane (clear stale self-injected composer text,
+#     then submit); if delivery still cannot be confirmed — a busy pane, or
+#     residual text that won't clear — raise the wedge alarm. Never silently
+#     defer forever.
 #  2) stale recheck: for each pending stale marker past STALE_ESCALATE_SECS,
 #     re-peek the pane; still idle -> escalate (wedge); resumed -> clear marker.
 #  3) heartbeat scan: every HEARTBEAT_SCAN_SECS, grep state/*.status for a
@@ -638,10 +640,17 @@ inject_msg() {  # <message> [state] [force]
       # FORCE PATH (afk, past max-defer, pane NOT busy): the pending text is the
       # daemon's OWN undelivered injection self-poisoning the composer. Clear it
       # so the fresh digest is delivered cleanly instead of deferring forever —
-      # this is what makes the max-defer escape actually escape. A failed clear
-      # falls open toward delivery (see fm_tmux_clear_composer).
+      # this is what makes the max-defer escape actually escape. clear_composer
+      # returns 0 when the composer is confirmed empty OR unreadable (fails open),
+      # and 1 only when readable text stubbornly remains; in that case DON'T type
+      # over it (a marked digest concatenated onto non-marker residue could corrupt
+      # the message and make firstmate read an unmarked line and exit afk early) —
+      # defer instead so block 1b raises the visible wedge alarm.
       log "inject force: clearing stale self-injected composer text past max-defer (afk, pane not busy)"
-      clear_composer "$target" || log "inject force: composer clear unconfirmed; proceeding to deliver"
+      if ! clear_composer "$target"; then
+        log "inject deferred: composer clear failed, readable text remains (declining to type over it)"
+        return 1
+      fi
     else
       log "inject deferred: supervisor pane has pending input (non-empty composer)"
       return 1

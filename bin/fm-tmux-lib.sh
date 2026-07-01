@@ -169,7 +169,9 @@ fm_pane_input_pending() {  # <target>
 # reads empty afterward, OR when it cannot be read (unknown): the force path's
 # whole purpose is to stop deferring, so an unreadable pane fails open toward
 # delivery rather than re-wedging. Returns 1 only when real text stubbornly
-# remains, so the caller can still decline to type over confirmed content.
+# remains after every round; the sole caller (the daemon force path) declines to
+# type over that confirmed content, deferring so the wedge alarm is raised
+# instead of concatenating a fresh digest onto the residue.
 fm_tmux_clear_composer() {  # <target>
   local target=$1 i state
   for i in 1 2 3; do

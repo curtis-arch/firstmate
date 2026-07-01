@@ -15,7 +15,10 @@
 #   2. a genuinely BUSY pane (agent mid-turn) still defers even under force;
 #   3. afk OFF preserves the human-safety guard: a half-typed line is never
 #      clobbered because the force path never runs;
-#   4. fm_tmux_clear_composer empties a poisoned composer (the primitive).
+#   4. the decline path: past max-defer, a composer whose readable text will NOT
+#      clear is never typed over — delivery defers, the buffer survives, and the
+#      wedge alarm is raised, so a marked digest is never concatenated onto residue;
+#   5. fm_tmux_clear_composer empties a poisoned composer (the primitive).
 #
 # Hermetic: every case runs in its own temp dir with a fake tmux; nothing touches
 # the live state/ of any running firstmate.
@@ -118,6 +121,36 @@ test_afk_off_does_not_clobber_human_line() {
   pass "afk off: a human's half-typed line is never clobbered (force path is afk-only)"
 }
 
+test_afk_wedge_unclearable_composer_declines() {
+  # The decline path. Past max-defer on a not-busy afk pane, if the composer holds
+  # readable text the clear keys CANNOT wipe, the daemon must NOT type over it — a
+  # marked digest concatenated onto non-marker residue could corrupt the message
+  # and make firstmate read an unmarked line and exit afk early. It defers, keeps
+  # the buffer, and block 1b raises the visible wedge alarm instead.
+  local dir state fakebin sent
+  dir=$(make_bordered_case wedge-unclearable-declines)
+  state="$dir/state"; fakebin="$dir/fakebin"
+  sent="$dir/sent.log"; : > "$sent"
+  printf '│ > leftover junk that will not clear │\n' > "$dir/composer"
+  # Sanity: the fixture reads as pending, so the force path is actually exercised.
+  PATH="$fakebin:$PATH" FM_FAKE_COMPOSER="$dir/composer" \
+    pane_input_pending "win" \
+    || fail "fixture composer did not read as pending (test would not exercise the decline)"
+  escalate_add "$state" "needs-decision: pick A"
+  echo $(( $(date +%s) - 600 )) > "$state/.subsuper-escalations.since"
+  afk_enter "$state"
+  PATH="$fakebin:$PATH" FM_FAKE_COMPOSER="$dir/composer" FM_FAKE_SENT="$sent" \
+    FM_FAKE_NO_CLEAR=1 \
+    FM_ESCALATE_BATCH_SECS=99999 FM_MAX_DEFER_SECS=60 FM_INJECT_CONFIRM_SLEEP=0.05 \
+    housekeeping "$state"
+  [ ! -s "$sent" ] || fail "digest typed into a composer whose residual text would not clear"
+  grep -F 'leftover junk that will not clear' "$dir/composer" >/dev/null \
+    || fail "unclearable residual text was altered instead of preserved"
+  [ -s "$state/.subsuper-inject-wedged" ] || fail "unclearable composer past max-defer did not raise a wedge alarm"
+  [ -s "$state/.subsuper-escalations" ] || fail "buffer lost while composer could not be cleared"
+  pass "afk wedge: an unclearable composer declines delivery, preserves the buffer, and raises the alarm"
+}
+
 test_clear_composer_empties_poisoned_composer() {
   # The primitive in isolation: fm_tmux_clear_composer wipes stale text and
   # confirms the composer is empty (exit 0). A bare bordered prompt is already
@@ -137,4 +170,5 @@ test_clear_composer_empties_poisoned_composer() {
 test_afk_wedge_force_delivers_stale_self_injection
 test_afk_wedge_busy_pane_still_defers
 test_afk_off_does_not_clobber_human_line
+test_afk_wedge_unclearable_composer_declines
 test_clear_composer_empties_poisoned_composer

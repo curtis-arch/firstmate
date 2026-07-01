@@ -208,8 +208,10 @@ case "${1:-}" in
       [ -n "${FM_FAKE_SENT:-}" ] && printf '%s\n' "$text" >> "$FM_FAKE_SENT"
       printf '│ > %s │\n' "$text" > "$COMPOSER"
     elif [ "$cleared" = 1 ]; then
-      # Clearing keys empty the composer back to a bare bordered prompt.
-      printf '│ > │\n' > "$COMPOSER"
+      # Clearing keys empty the composer back to a bare bordered prompt, UNLESS
+      # FM_FAKE_NO_CLEAR is set: then they are no-ops and the residual text
+      # stubbornly remains, modeling a composer the clear cannot wipe.
+      [ -n "${FM_FAKE_NO_CLEAR:-}" ] || printf '│ > │\n' > "$COMPOSER"
     fi
     exit 0 ;;
 esac
