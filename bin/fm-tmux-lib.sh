@@ -165,19 +165,23 @@ fm_pane_input_pending() {  # <target>
 # digests from concatenating into one corrupted turn. Sends standard line-editing
 # keys — Ctrl-A (move to line start), Ctrl-K (kill to end), Ctrl-U (kill to start)
 # — which the claude/codex/opencode/pi/grok composers all honor, retrying a few
-# times and re-reading the composer between rounds. Returns 0 when the composer
-# reads empty afterward, OR when it cannot be read (unknown): the force path's
-# whole purpose is to stop deferring, so an unreadable pane fails open toward
-# delivery rather than re-wedging. Returns 1 only when real text stubbornly
+# times and re-reading the composer between rounds. A <settle> delay (default 0.3s)
+# lets an async TUI process the clearing keys before the composer is re-read, so a
+# real composer is not falsely judged still-full by a read that raced the keys;
+# the sole caller threads its own submit-confirm sleep through. Returns 0 when the
+# composer reads empty afterward, OR when it cannot be read (unknown): the force
+# path's whole purpose is to stop deferring, so an unreadable pane fails open
+# toward delivery rather than re-wedging. Returns 1 only when real text stubbornly
 # remains after every round; the sole caller (the daemon force path) declines to
 # type over that confirmed content, deferring so the wedge alarm is raised
 # instead of concatenating a fresh digest onto the residue.
-fm_tmux_clear_composer() {  # <target>
-  local target=$1 i state
+fm_tmux_clear_composer() {  # <target> [settle-seconds]
+  local target=$1 settle=${2:-0.3} i state
   for i in 1 2 3; do
     tmux send-keys -t "$target" C-a 2>/dev/null || true
     tmux send-keys -t "$target" C-k 2>/dev/null || true
     tmux send-keys -t "$target" C-u 2>/dev/null || true
+    sleep "$settle"
     state=$(fm_tmux_composer_state "$target")
     case "$state" in empty|unknown) return 0 ;; esac
   done
