@@ -102,9 +102,11 @@ treats real composer text as its own undelivered injection — a prior digest
 whose Enter was swallowed — **clears** it and submits the digest. This is the
 escape: without it, the daemon's own swallowed text reads as "pending input" and
 the composer guard would defer every future injection forever, stranding the
-escalation for the whole away period (the incident this fixes). A genuinely busy
-pane still defers (an active turn is never clobbered); if delivery still cannot
-be confirmed there, it raises a loud, rate-limited wedge alarm: an ERROR in the
+escalation for the whole away period (the incident this fixes). Two cases still
+defer even past max-defer: a genuinely busy pane (an active turn is never
+clobbered), and readable composer text the clearing keys cannot wipe (never typed
+over, so a marked digest is never concatenated onto foreign residue); if delivery
+still cannot be confirmed there, it raises a loud, rate-limited wedge alarm: an ERROR in the
 daemon log, a durable `state/.subsuper-inject-wedged` marker (surface it on the
 "while you were out" catch-up if present), and a flash on the supervisor
 client's status line. The force path is afk-only, so when afk is OFF a human's
@@ -182,8 +184,10 @@ the marker lets firstmate distinguish it from a real captain message.
   buffered past `FM_MAX_DEFER_SECS` (default 300s), the daemon force-delivers: on
   a not-busy pane it clears any stale self-injected composer text (a prior
   injection whose Enter was swallowed, which would otherwise read as pending
-  input and defer every future inject forever) and submits the digest. Only a
-  genuinely busy pane (agent mid-turn) still defers, raising a loud, rate-limited
+  input and defer every future inject forever) and submits the digest. Two cases
+  still defer: a genuinely busy pane (agent mid-turn), and readable composer text
+  the clearing keys cannot wipe (never typed over, so a marked digest is never
+  concatenated onto foreign residue). Either raises a loud, rate-limited
   wedge alarm: ERROR log, durable `state/.subsuper-inject-wedged` marker, and a
   status-line flash. So a buffered escalation reaches firstmate instead of
   silently stranding for the whole away period. The force path is afk-only; when

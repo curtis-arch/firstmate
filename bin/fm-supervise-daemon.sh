@@ -655,6 +655,8 @@ inject_msg() {  # <message> [state] [force]
   msg=$(_collapse_newlines "$msg")
   msg="${FM_INJECT_MARK}${msg}"
   target="${FM_SUPERVISOR_TARGET:-$FM_SUPERVISOR_TARGET_DEFAULT}"
+  retries=${FM_INJECT_CONFIRM_RETRIES:-$INJECT_CONFIRM_RETRIES_DEFAULT}
+  sleep_s=${FM_INJECT_CONFIRM_SLEEP:-$INJECT_CONFIRM_SLEEP_DEFAULT}
   tmux display-message -p -t "$target" '#{pane_id}' >/dev/null 2>&1 || return 1
   # (3) Busy-guard: never inject into an in-use pane. Two checks:
   #   a) pane_is_busy: the harness shows a busy footer (agent mid-turn). This
@@ -679,7 +681,7 @@ inject_msg() {  # <message> [state] [force]
       # the message and make firstmate read an unmarked line and exit afk early) —
       # defer instead so block 1b raises the visible wedge alarm.
       log "inject force: clearing stale self-injected composer text past max-defer (afk, pane not busy)"
-      if ! clear_composer "$target"; then
+      if ! clear_composer "$target" "$sleep_s"; then
         log "inject deferred: composer clear failed, readable text remains (declining to type over it)"
         return 1
       fi
@@ -692,8 +694,6 @@ inject_msg() {  # <message> [state] [force]
   # retype) via the shared submit primitive. Success = the composer is confirmed
   # EMPTY afterward (the text was consumed). An unconfirmed/unknown pane does NOT
   # count as delivered, so the buffer is preserved (strict) rather than cleared.
-  retries=${FM_INJECT_CONFIRM_RETRIES:-$INJECT_CONFIRM_RETRIES_DEFAULT}
-  sleep_s=${FM_INJECT_CONFIRM_SLEEP:-$INJECT_CONFIRM_SLEEP_DEFAULT}
   verdict=$(fm_tmux_submit_core "$target" "$msg" "$retries" "$sleep_s" "$sleep_s")
   if [ "$verdict" = empty ]; then
     return 0  # Composer cleared → submit confirmed.
