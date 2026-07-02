@@ -61,6 +61,30 @@ shell_quote() {
 
 STATUS_FILE=$(shell_quote "$STATE/$ID.status")
 
+append_tooling_protocol() {
+  cat >> "$BRIEF" <<'FM_TOOLING_PROTOCOL'
+# Tooling protocol
+Prefer the captain's high-leverage tools when your harness exposes them.
+
+- For broad codebase or docs exploration, use Morph/WarpGrep before shell search.
+  Claude tools may be named mcp__filesystem-with-morph__warpgrep_codebase_search
+  or mcp__filesystem-with-morph__codebase_search; Codex tools may be named
+  mcp__morph_mcp__codebase_search.
+- Use exact literal search (rg, Grep, or the harness equivalent) for known strings,
+  tiny checks, or when Morph is unavailable.
+- For non-trivial edits to existing files, use Morph Fast Apply before legacy edit
+  tools when your harness permits it. Claude usually exposes
+  mcp__filesystem-with-morph__edit_file; Codex may expose
+  mcp__morph_mcp__edit_file. If your harness requires a native patch tool for
+  file edits, use that required tool and keep the edit minimal.
+- Before relying on memory for platform, framework, SDK, or library behavior, check
+  the local docs cache at /Users/johncurtis/projects/ai-artifacts when relevant,
+  especially for Cloudflare Workers, Durable Objects, D1, R2, Hyperdrive, Neon,
+  Expo, React Native, Bun, OpenRouter, and related stack details. Cite local doc
+  paths in reports or implementation notes when they informed a decision.
+FM_TOOLING_PROTOCOL
+}
+
 if [ "$KIND" = secondmate ]; then
 SECONDMATE_PROJECTS=""
 idx=1
@@ -155,6 +179,9 @@ The report is the only thing that survives, so anything worth keeping must be in
 6. If a decision belongs to a human (product choices, destructive actions),
    append \`needs-decision: {summary of options}\` and stop. Firstmate will reply with the decision.
 
+EOF
+append_tooling_protocol
+cat >> "$BRIEF" <<EOF
 # Definition of done
 Write your findings to \`$DATA/$ID/report.md\`.
 The report must stand alone: what you did, what you found, the evidence (commands run, output, file:line references), and what you recommend.
@@ -208,7 +235,7 @@ When you believe it is complete, append \`done: {summary}\` to the status file a
 Firstmate will then instruct you to run /no-mistakes to validate and ship a PR.
 
 You drive no-mistakes by responding to its gates, not by implementing fixes.
-Follow no-mistakes' own guidance for the mechanics: it loads when you invoke /no-mistakes, and \`no-mistakes axi run --help\` plus the \`help\` lines in each \`axi\` response are authoritative and version-matched to the installed binary.
+Follow the no-mistakes guidance for the mechanics: it loads when you invoke /no-mistakes, and \`no-mistakes axi run --help\` plus the \`help\` lines in each \`axi\` response are authoritative and version-matched to the installed binary.
 Do not hand-edit, commit, or fix findings yourself while a run is active - the pipeline applies every fix.
 
 Two firstmate-specific rules layer on top of that guidance:
@@ -252,6 +279,9 @@ $RULE1
 6. If a decision belongs to a human (product choices, destructive actions, ask-user findings),
    append \`needs-decision: {summary of options}\` and stop. Firstmate will reply with the decision.
 
+EOF
+append_tooling_protocol
+cat >> "$BRIEF" <<EOF
 # Project memory
 If \`AGENTS.md\` or \`CLAUDE.md\` already exists, or if this task produced durable project-intrinsic knowledge, run \`$FM_ROOT/bin/fm-ensure-agents-md.sh .\` in the worktree.
 If this task produced durable project-intrinsic knowledge, record it in \`AGENTS.md\` as part of your change.
