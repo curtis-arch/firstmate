@@ -441,6 +441,21 @@ esac
 exit 0
 SH
   chmod +x "$fakebin/tmux"
+  cat > "$fakebin/treehouse" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  get)
+    case "${2:-}" in
+      --lease) printf '%s\n' "${FM_FAKE_PANE_PATH:-}"; exit 0 ;;
+      --help) printf '%s\n' 'Usage: treehouse get [--lease]'; exit 0 ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  return) exit 0 ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$fakebin/treehouse"
   printf '%s\n' "$fakebin"
 }
 
@@ -728,10 +743,17 @@ SH
   chmod +x "$fakebin/gh"
   cat > "$fakebin/treehouse" <<'SH'
 #!/usr/bin/env bash
-if [ "${1:-}" = get ] && [ "${2:-}" = --help ]; then
-  printf '%s\n' 'Usage: treehouse get [--lease]'
-fi
-exit 0
+case "${1:-}" in
+  get)
+    case "${2:-}" in
+      --lease) printf '%s\n' "${FM_FAKE_PANE_PATH:-}"; exit 0 ;;
+      --help) printf '%s\n' 'Usage: treehouse get [--lease]'; exit 0 ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  return) exit 0 ;;
+  *) exit 0 ;;
+esac
 SH
   chmod +x "$fakebin/treehouse"
   cat > "$fakebin/no-mistakes" <<'SH'

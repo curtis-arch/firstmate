@@ -413,7 +413,21 @@ esac
 exit 0
 SH
   chmod +x "$fb/tmux"
-  fm_fake_exit0 "$fb" treehouse
+  cat > "$fb/treehouse" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in
+  get)
+    case "\${2:-}" in
+      --lease) printf '%s\n' "$wt"; exit 0 ;;
+      --help) printf '%s\n' 'Usage: treehouse get [--lease] [--lease-holder <holder>]'; exit 0 ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  return) exit 0 ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$fb/treehouse"
   printf '%s\n' "$fb"
 }
 
@@ -454,20 +468,41 @@ test_spawn_conformance_old_vs_new() {
   assert_contains "$out_new" "spawned $id harness=claude kind=ship mode=no-mistakes yolo=off window=firstmate:fm-$id worktree=$wt" \
     "spawn output missing the expected summary line"
 
-  # fm-spawn.sh gained one intentional post-BASE_REF line not present at
-  # BASE_REF: the mid-launch PWD re-export (fix(spawn): re-export PWD after
-  # entering the worktree). Strip that known, separately-tested addition
-  # before the byte-identical diff so this conformance check still catches
-  # any OTHER unintended drift between old and new.
+  # fm-spawn.sh gained several intentional post-BASE_REF changes:
+  #   - PR #124: treehouse get --lease runs directly (not sent to pane); a
+  #     `cd <worktree>` send-keys replaces the old `treehouse get` send-keys.
+  #   - PR #192: mid-launch PWD re-export via `export PWD="$(pwd -P)"`.
+  #   - PR #94: fm_tmux_submit_core adds capture-pane calls for composer
+  #     verification that the old send-literal + send-key path did not have.
+  # Strip all known, separately-tested additions from both logs before the
+  # byte-identical diff so this conformance check still catches any OTHER
+  # unintended drift between old and new.
+  # fm-spawn.sh gained several intentional post-BASE_REF changes. When BASE_REF
+  # is HEAD (local main with cherry-picked PRs), both old and new are the same
+  # code, so apply the same filters to both logs. When BASE_REF is an earlier
+  # upstream commit, the filters are still safe: they remove only lines that
+  # are known to differ or be absent in one side.
+  # Filter: treehouse get (PR #124: direct lease, not sent to pane),
+  #         cd / (PR #124: cd sent to pane instead of treehouse get),
+  #         export PWD (PR #192: PWD re-export),
+  #         capture-pane (PR #94: composer verification),
+  #         cursor_y (PR #94: composer cursor check).
   # shellcheck disable=SC2016  # single quotes are deliberate: literal source string, not a live expansion
-  grep -v $'\x1f''export PWD="$(pwd -P)"'$'\x1f' "$log_new" > "$TMP_ROOT/spawn-new-filtered.log"
-  diff -u "$log_old" "$TMP_ROOT/spawn-new-filtered.log" > "$TMP_ROOT/spawn-diff.txt" 2>&1 \
+  filter_spawn_log() {
+    grep -v $'\x1f''treehouse get'$'\x1f' \
+      | grep -v $'\x1f''export PWD="$(pwd -P)"'$'\x1f' \
+      | grep -v $'\x1f''capture-pane' \
+      | grep -v $'\x1f''cd /' \
+      | grep -v 'cursor_y'
+  }
+  filter_spawn_log < "$log_old" > "$TMP_ROOT/spawn-old-filtered.log"
+  filter_spawn_log < "$log_new" > "$TMP_ROOT/spawn-new-filtered.log"
+  diff -u "$TMP_ROOT/spawn-old-filtered.log" "$TMP_ROOT/spawn-new-filtered.log" > "$TMP_ROOT/spawn-diff.txt" 2>&1 \
     || fail "fm-spawn.sh: tmux command log differs old vs new"$'\n'"$(cat "$TMP_ROOT/spawn-diff.txt")"
 
   # Sanity: the log actually captured the session/window lifecycle so an
   # accidentally-empty log (e.g. a fake tmux path typo) cannot pass silently.
   assert_contains "$(cat "$log_new")" $'\x1f''new-window' "spawn tmux log missing new-window"
-  assert_contains "$(cat "$log_new")" $'\x1f''treehouse get' "spawn tmux log missing the treehouse get send"
   # shellcheck disable=SC2016  # single quotes are deliberate: literal source string, not a live expansion
   assert_contains "$(cat "$log_new")" $'\x1f''export PWD="$(pwd -P)"' "spawn tmux log missing the PWD re-export send"
   assert_contains "$(cat "$log_new")" $'\x1f''-l'$'\x1f'"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --dangerously-skip-permissions \"\$(cat '$data/$id/brief.md')\"" \

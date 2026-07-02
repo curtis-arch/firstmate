@@ -44,7 +44,7 @@ test_pwd_export_ordered_after_gotmpdir_before_launch() {
   # shellcheck disable=SC2016  # single quotes are deliberate: literal source strings
   pwd_line=$(grep -n 'export PWD="\$(pwd -P)"' "$SPAWN" | head -1 | cut -d: -f1)
   # shellcheck disable=SC2016  # single quotes are deliberate: literal source string
-  launch_line=$(grep -n 'spawn_send_literal "\$T" "\$LAUNCH"' "$SPAWN" | head -1 | cut -d: -f1)
+  launch_line=$(grep -n 'fm_tmux_submit_core "\$T" "\$LAUNCH"' "$SPAWN" | head -1 | cut -d: -f1)
   [ -n "$gotmpdir_line" ] || fail "could not locate GOTMPDIR export line"
   [ -n "$pwd_line" ] || fail "could not locate PWD re-export line"
   [ -n "$launch_line" ] || fail "could not locate LAUNCH send-keys line"

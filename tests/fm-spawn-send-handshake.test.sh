@@ -109,7 +109,16 @@ exit 1
 SH
   cat > "$fakebin/treehouse" <<'SH'
 #!/usr/bin/env bash
-exit 0
+case "${1:-}" in
+  get)
+    case "${2:-}" in
+      --lease) printf '%s\n' "${FM_FAKE_WORKTREE:-${FM_FAKE_PANE_PATH:-}}"; exit 0 ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  return) exit 0 ;;
+  *) exit 0 ;;
+esac
 SH
   chmod +x "$fakebin/tmux" "$fakebin/treehouse"
   printf '%s\n' "$fakebin"

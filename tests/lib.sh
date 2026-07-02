@@ -90,6 +90,28 @@ SH
     chmod +x "$fakebin/$tool"
   done
 }
+# fm_fake_treehouse_lease <fakebin> drops a treehouse stub that handles
+# `get --lease` by printing FM_FAKE_PANE_PATH (so tests can control the
+# worktree path via env, mirroring the old pane-cwd polling approach) and
+# `return --force <path>` by exiting 0. `get --help` advertises --lease.
+fm_fake_treehouse_lease() {
+  local fakebin=$1
+  cat > "$fakebin/treehouse" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  get)
+    case "${2:-}" in
+      --lease) printf '%s\n' "${FM_FAKE_PANE_PATH:-}"; exit 0 ;;
+      --help) printf '%s\n' 'Usage: treehouse get [--lease] [--lease-holder <holder>]'; exit 0 ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  return) exit 0 ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$fakebin/treehouse"
+}
 
 # --- deterministic git identity and fixtures --------------------------------
 
