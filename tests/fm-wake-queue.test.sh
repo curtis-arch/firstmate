@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # tests/fm-wake-queue.test.sh - wake-queue losslessness (the queue safety matrix):
-# concurrent append/drain, signal catch-up while no watcher runs, stale/check
-# enqueue-before-suppressor ordering, atomic double-drain, duplicate collapse,
-# and the drain-time watcher-liveness assertion.
+# concurrent append/drain, bounded structural enrichment, signal catch-up while
+# no watcher runs, stale/check enqueue-before-suppressor ordering, atomic
+# double-drain, duplicate collapse, and the drain-time liveness assertion.
 # Nothing is lost and nothing is double-consumed. General watcher/lock liveness
 # lives in fm-watcher-lock.test.sh; daemon classification/injection in
 # fm-daemon.test.sh.
@@ -234,6 +234,63 @@ test_drain_asserts_watcher_liveness() {
   pass "drain asserts watcher liveness: warns on a lapse, stays silent right after a fire"
 }
 
+test_structural_signal_enrichment_preserves_raw_rows() {
+  local dir state out outside raw_count annotation_count
+  dir=$(make_case enrichment)
+  state="$dir/state"
+  out="$dir/drain.out"
+  outside="$dir/outside-secret"
+  printf 'working: first\n\ndone: latest event\n' > "$state/task.status"
+  printf 'working: old turn-end context\n' > "$state/turn-only.status"
+  printf 'must-not-be-read\n' > "$outside"
+  ln -s "$outside" "$state/escape.status"
+
+  append_wake "$state" signal task.status "signal: $outside" || fail "direct status wake append failed"
+  append_wake "$state" signal task.turn-ended "signal: $outside" || fail "turn-end wake append failed"
+  append_wake "$state" signal turn-only.turn-ended "signal: $outside" || fail "historical wake append failed"
+  append_wake "$state" signal escape.status "signal: $outside" || fail "symlink wake append failed"
+  append_wake "$state" check task.check.sh "check: complete payload" || fail "check wake append failed"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "structural enrichment drain failed"
+  raw_count=$(awk -F '\t' 'NF == 5 { count++ } END { print count + 0 }' "$out")
+  [ "$raw_count" -eq 5 ] || fail "enrichment changed or hid an authoritative raw row"
+  annotation_count=$(grep -c '^wake annotation:' "$out" || true)
+  [ "$annotation_count" -eq 2 ] || fail "expected two readable status annotations, got $annotation_count"
+  grep -F 'latest wake-EVENT observed at drain, not current state: task.status: done: latest event' "$out" >/dev/null \
+    || fail "direct status annotation did not carry the latest event"
+  grep -F 'latest wake-EVENT observed at drain, not current state; historical / not necessarily the triggering event: turn-only.status:' "$out" >/dev/null \
+    || fail "turn-ended annotation did not carry the historical warning"
+  if grep -F 'must-not-be-read' "$out" | grep '^wake annotation:' >/dev/null; then
+    fail "drain trusted a payload path or followed a status symlink"
+  fi
+  pass "structural signal enrichment is separate, deduped, and home-local"
+}
+
+test_enrichment_caps_fail_open() {
+  local dir state out i raw_count annotation_bytes oversized_lines
+  dir=$(make_case caps)
+  state="$dir/state"
+  out="$dir/drain.out"
+  i=1
+  while [ "$i" -le 10 ]; do
+    awk -v n="$i" 'BEGIN { printf "working-%d: ", n; for (j = 0; j < 3000; j++) printf "y"; printf "\n" }' > "$state/many-$i.status"
+    append_wake "$state" signal "many-$i.status" "signal: many-$i" || fail "many-status wake append failed"
+    i=$((i + 1))
+  done
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "capped enrichment drain failed"
+  raw_count=$(awk -F '\t' 'NF == 5 { count++ } END { print count + 0 }' "$out")
+  [ "$raw_count" -eq 10 ] || fail "bounded enrichment hid an authoritative raw row"
+  grep '^wake annotation:.*\[truncated\]$' "$out" >/dev/null || fail "per-item truncation marker was not emitted"
+  grep -E '^wake annotation: [1-9][0-9]* annotations omitted \(enrichment read cap\)$' "$out" >/dev/null \
+    || fail "enrichment read-cap marker was not emitted"
+  annotation_bytes=$(LC_ALL=C awk '/^wake annotation:/ { bytes += length($0) + 1 } END { print bytes + 0 }' "$out")
+  [ "$annotation_bytes" -le 8192 ] || fail "annotation output exceeded the 8192-byte global cap"
+  oversized_lines=$(LC_ALL=C awk '/^wake annotation: latest/ && length($0) + 1 > 2048 { count++ } END { print count + 0 }' "$out")
+  [ "$oversized_lines" -eq 0 ] || fail "an annotation exceeded the 2048-byte item cap"
+  pass "bounded enrichment fails open without hiding raw wake rows"
+}
+
 test_concurrent_append_and_drain
 test_signal_catchup_without_running_watcher
 test_stale_enqueue_before_suppressor
@@ -242,3 +299,5 @@ test_check_output_is_queued
 test_atomic_double_drain
 test_drain_dedupes_obvious_duplicates
 test_drain_asserts_watcher_liveness
+test_structural_signal_enrichment_preserves_raw_rows
+test_enrichment_caps_fail_open
